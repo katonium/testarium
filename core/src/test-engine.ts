@@ -1,6 +1,7 @@
 import { StepDefinition, ActionResult } from './actions/base-action';
 import { BaseReporter } from './reporters/base-reporter';
 import { ActionRegistry } from './action-registry';
+import { applyExpect } from './expect';
 
 export interface TestCase {
   kind: string;
@@ -105,7 +106,31 @@ export class TestEngine {
       throw new Error(`Unknown action kind: ${processedStep.kind}`);
     }
     try {
-      const result = await action.execute(processedStep);
+      // Let the reporter wrap the action invocation so host frameworks
+      // (e.g. Playwright) can produce nested step UI.
+      let result = await this.reporter.wrapStep(
+        processedStep.id,
+        processedStep.name,
+        () => action.execute(processedStep, executionContext)
+      );
+
+      // Apply top-level `expect` assertions, if any. Only run when the
+      // action itself succeeded — a failed action's output is typically
+      // an error shape that doesn't match the user's expectations.
+      if (result.success && processedStep.expect !== undefined) {
+        const expectResult = applyExpect(result, processedStep.expect);
+        if (!expectResult.success) {
+          result = {
+            success: false,
+            output: {
+              ...result.output,
+              error: 'Expect validation failed',
+              expectErrors: expectResult.errors,
+            },
+          };
+        }
+      }
+
       stepResults.set(processedStep.id, result);
       // Debug logging
       console.log(`  Step ${processedStep.id} (${processedStep.kind}): ${result.success ? 'SUCCESS' : 'FAILED'}`);

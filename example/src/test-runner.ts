@@ -8,6 +8,7 @@ import { FailAction } from '../../core/src/actions/fail-action';
 import { RestApiCallAction } from '../../core/src/actions/rest-api-action';
 import { PostgreSQLAction } from '../../core/src/actions/postgresql-action';
 import { StepDefinition } from '../../core/src/actions/base-action';
+import { toTestCases } from '../../core/src/test-suite';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as YAML from 'yamljs';
@@ -94,16 +95,12 @@ async function runTests() {
     // Initialize engine with config
     const engine = new TestEngine(reporter);
 
-    // Helper: YAML→TestCase構築＋ID付与
-    function loadTestCaseWithStepIds(testFile: string): any {
+    // Helper: YAML→TestCase[]構築＋ID付与
+    // Supports both TestCase/* and TestSuite/* (suite expands to N cases).
+    function loadTestCasesFromFile(testFile: string): any[] {
       const yamlContent = fs.readFileSync(testFile, 'utf8');
-      const testCase = YAML.parse(yamlContent);
-      if (testCase.step && Array.isArray(testCase.step)) {
-        testCase.step.forEach((step: any, idx: number) => {
-          if (!step.id) step.id = `#${idx + 1}`;
-        });
-      }
-      return testCase;
+      const parsed = YAML.parse(yamlContent);
+      return toTestCases(parsed);
     }
     
     console.log('📝 Configuration loaded:');
@@ -136,8 +133,9 @@ async function runTests() {
         console.log('⚠️ No test files found');
         return;
       }
-      const testCase = loadTestCaseWithStepIds(firstTestFile);
-      if (!testCase.step || testCase.step.length === 0) {
+      const testCases = loadTestCasesFromFile(firstTestFile);
+      const testCase = testCases[0];
+      if (!testCase || !testCase.step || testCase.step.length === 0) {
         console.log('⚠️ No test steps found in first test case');
         return;
       }
@@ -182,39 +180,46 @@ async function runTests() {
       await reporter.reportTestEnd(executionContext.testCaseId, totalFailed === 0);
     } else {
       // 通常モード: 各テストファイルをロードし、全ステップを順次実行
+      // TestSuite/v1 のファイルは複数ケースに展開される。
       for (const testFile of allTestFiles) {
         const relativePath = path.relative('.', testFile);
-        console.log(`\n🔍 Running ${relativePath}...`);
-        const testCase = loadTestCaseWithStepIds(testFile);
-        const executionContext = {
-          testCaseId: testCase.id || testCase.name || relativePath,
-          testCaseName: testCase.name || relativePath,
-          testCase,
-          testSuccess: true,
-          stepResults: new Map()
-        };
-        
-        // テスト開始を報告
-        await reporter.reportTestStart(executionContext.testCaseId, executionContext.testCaseName);
-        
-        // Use the new dependency-aware execution method
-        try {
-          const allPassed = await engine.executeTestCase(testCase, executionContext);
-          
-          // テスト終了を報告
-          await reporter.reportTestEnd(executionContext.testCaseId, allPassed);
-          
-          if (allPassed) {
-            console.log(`✅ ${relativePath}: PASS`);
-            totalPassed++;
-          } else {
-            console.log(`❌ ${relativePath}: FAIL`);
+        const testCases = loadTestCasesFromFile(testFile);
+
+        for (const testCase of testCases) {
+          const label = testCases.length > 1
+            ? `${relativePath} :: ${testCase.name}`
+            : relativePath;
+          console.log(`\n🔍 Running ${label}...`);
+          const executionContext = {
+            testCaseId: testCase.id || testCase.name || label,
+            testCaseName: testCase.name || label,
+            testCase,
+            testSuccess: true,
+            stepResults: new Map()
+          };
+
+          // テスト開始を報告
+          await reporter.reportTestStart(executionContext.testCaseId, executionContext.testCaseName);
+
+          // Use the new dependency-aware execution method
+          try {
+            const allPassed = await engine.executeTestCase(testCase, executionContext);
+
+            // テスト終了を報告
+            await reporter.reportTestEnd(executionContext.testCaseId, allPassed);
+
+            if (allPassed) {
+              console.log(`✅ ${label}: PASS`);
+              totalPassed++;
+            } else {
+              console.log(`❌ ${label}: FAIL`);
+              totalFailed++;
+            }
+          } catch (error) {
+            console.log(`❌ ${label}: ERROR - ${error instanceof Error ? error.message : 'Unknown error'}`);
+            await reporter.reportTestEnd(executionContext.testCaseId, false);
             totalFailed++;
           }
-        } catch (error) {
-          console.log(`❌ ${relativePath}: ERROR - ${error instanceof Error ? error.message : 'Unknown error'}`);
-          await reporter.reportTestEnd(executionContext.testCaseId, false);
-          totalFailed++;
         }
       }
     }

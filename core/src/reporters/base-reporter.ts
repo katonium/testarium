@@ -26,4 +26,21 @@ export abstract class BaseReporter {
   public abstract reportStepSkipped(stepId: string, stepName: string, kind: string, reason: string): Promise<void>;
   public abstract reportTestEnd(testCaseId: string, success: boolean): Promise<void>;
   public abstract generateReport(): Promise<void>;
+
+  /**
+   * Wrap step execution so host frameworks can produce nested UI
+   * (e.g. Playwright's `test.step()`, Jest's `describe`, Allure's
+   * sub-steps). The default implementation is a pass-through and
+   * simply invokes `fn`.
+   *
+   * Reporters that override this MUST ensure `fn` is called exactly
+   * once and its return value (or thrown error) is propagated.
+   */
+  public async wrapStep<T>(
+    _stepId: string,
+    _name: string,
+    fn: () => Promise<T>
+  ): Promise<T> {
+    return fn();
+  }
 }
